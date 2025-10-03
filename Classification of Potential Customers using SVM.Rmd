@@ -1,0 +1,1450 @@
+---
+title: "SAINS DATA"
+author: "Indra Rivaldi Siregar"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+# Import Library
+
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(skimr)
+library(DataExplorer)
+library(GGally)
+library(tidymodels)
+library(themis)
+library(tictoc)
+library(DALEX)
+library(DALEXtra)
+library(caret)
+library(glmnet)
+library(broom)
+library(rpart.plot)
+library(lightgbm)
+library(bonsai)
+
+# Mengatur ukuran plot default
+options(
+  repr.plot.width = 15,   # Sesuaikan lebar sesuai kebutuhan Anda
+  repr.plot.height = 10   # Sesuaikan tinggi sesuai kebutuhan Anda
+)
+
+setwd('D:/AA IPB S2/Sains Data/Materi Kelas/Week 13')
+```
+
+# Read Data
+
+```{r}
+df <- read_csv("D:/AA IPB S2/Sains Data/Materi Kelas/Week 13 14 - Gradient Boosting dan SVM/tugas.csv",
+               show_col_types = FALSE)
+```
+
+```{r}
+# plot(df$`frekuensi fashion`, df$`frekuensi lainnya`,
+#      xlab='Frekuensi Fashion',
+#      ylab='Frekuensi Lainnya',
+#      pch=19,
+#      col='red'
+#      )
+```
+
+# Exploratory Data Analysis (EDA)
+
+## Statistika Deskriptif
+
+```{r}
+#skim_without_charts(data = df)
+```
+
+**Pengamatan:**
+
+-   Jumlah baris 358 dan kolom 14.
+
+-   Tidak ditemukan adanya missing value pada seluruh variabel/peubah.
+
+-   Sepertinya tidak ada nilai aneh, misal nilai minus yang tidak sejalan dengan konteks variabelnya.
+
+-   Peubah cabang, jenis kelamin, pendidikan, dan promo dapat diubah menjadi tipe data factor.
+
+-   Dataset ini adalah gabungan data transaksi dari 14 cabang. Artinya, bisa saja terdapat perbedaan behaviour atau demografi dari tiap cabang yang dapat mempengaruhi jumlah pengeluaran dan respon member terhadap promo yang ditawarkan.
+
+-   Dari statistik deskriptif di atas, member yang paling muda usianya adalah 26 tahun, paling tua adalah 56 tahun, dan rata-rata usia member adalah 40 tahun.
+
+-   Dataset ini mencakup member dengan rentang tenure (lama member) dari 1 hingga 51 bulan dan rata-rata tenure member kita berada adalah 25.8 bulan. Artinya, terdapat sejumlah member baru yang usia berlangganannya baru 1 bulan saja. Nanti bisa diamati apakah ada member dengan tenure kecil tetapi nilai fashion, nilai footwear, dan nilai lainnya yang nominalnya cukup tinggi.
+
+**Pertanyaan:**
+
+1.  
+
+## Konversi Tipe Data
+
+```{r}
+# Mengubah value jenis kelamin dimulai dari 0
+df$`jenis kelamin` <- df$`jenis kelamin` - 1
+table(df$`jenis kelamin`)
+
+# Mengubah value pendidikan dimulai dari 0
+df$pendidikan <- df$pendidikan - 1
+table(df$pendidikan)
+```
+
+```{r}
+# Konversi ke factor
+col_names <- c("cabang", "pendidikan", 'jenis kelamin', "promo")
+df[col_names] <- lapply(df[col_names], as.factor)
+```
+
+## Visualisasi Gambaran Umum Dataset
+
+```{r}
+plot_intro(data = df,
+           ggtheme = theme_classic(),
+           theme_config = list(axis.line=element_blank(),
+                               axis.ticks=element_blank(),
+                               axis.text.x=element_blank(),
+                               axis.title=element_blank()
+                               )  
+           )
+```
+
+## Cek Data Duplikat
+
+```{r}
+any(duplicated(df))
+```
+
+**Pengamatan:** Tidak ditemukan adanya data duplikat pada dataset ini.
+
+## Hapus Peubah No Sampel
+
+```{r}
+# Drop no sampel
+df <- df %>% select(-`no sampel`)
+```
+
+## Univariate Analysis
+
+### a. Visualisasi Variabel Respon
+
+```{r}
+df %>% 
+count(promo) %>% 
+mutate(percent=n*100/sum(n),label=str_c(round(percent,2),"%")) %>% 
+ggplot(aes(x="",y=n,fill=promo))+
+  geom_col()+
+  geom_text(aes(label = label),
+            position = position_stack(vjust = 0.5)) +
+  coord_polar(theta = "y")+
+  theme_void()
+```
+
+**Pengamatan:** Target terlihat tidak begitu mengalami class imbalance. Meskipun begitu mungkin bisa dicoba untuk mempertimbangkan penanganan class imbalance sebelum modeling.
+
+### b. KDE, Histogram, Boxplot Prediktor Numerik
+
+```{r}
+# Mengambil variabel numerik
+nums <- df %>% select_if(is.numeric)
+
+# Mengambil variabel non numerik
+cats <- df %>% select_if(~!is.numeric(.))
+```
+
+```{r}
+# KDE
+plot_density(nums,
+             ggtheme = theme_light(),
+             geom_density_args = list("fill" = "blue", "alpha" = 0.6),
+             ncol=3)
+```
+
+```{r}
+# Histogram
+plot_histogram(nums,
+               ggtheme = theme_classic(),
+               geom_histogram_args = list(fill="blue"),
+               ncol=3)
+```
+
+**Pengamatan:** Dari histogram dan KDE di atas, terlihat bahwa fitur-fitur yang berkaitan dengan nilai belanja member (nilai fashion, nilai footwear, nilai lainnya) cenderung skew ke kanan. Artinya, terdapat sejumlah member yang memang nilai belanjanya pada store sangat besar dibandingkan member lainnya.
+
+```{r}
+# Boxplot
+tmp <- par(mfrow=c(3,4))
+
+names <- colnames(nums)
+for(i in names){
+    boxplot(nums[[i]], horizontal=T, col='blue')
+    title(i)
+}
+
+par(tmp)
+```
+
+**Pengamatan:** Berdasarkan boxplot di atas, teramati variabel nilai fashion, nilai footwear, nilai lainnya, dan total nilai tunai mengandung outliers yang nilainya cukup besar.
+
+### c) Barplot Prediktor Kategorik
+
+```{r}
+# Barplot 
+plot_bar(cats, ggtheme = theme_classic(),
+         ncol=3)
+```
+
+**Pengamatan:**
+
+-   Mayoritas pelanggan adalah wanita (=1).
+
+-   Selain itu, mayoritas pendidikan pelanggan adalah sarjana lalu disusul pascasarjana.
+
+-   Jumlah pelanggan terbanyak berada pada cabang no 9, disusul 3 dan 10.
+
+## Multivariate Analysis
+
+### a. Boxplot Prediktor Numerik vs Target
+
+```{r}
+plot_boxplot(data = df, by = "promo",
+         ggtheme = theme_classic(),
+         geom_boxplot_args = list(fill='#2E8B57'))
+```
+
+**Pengamatan:**
+
+Boxplot di atas bertujuan untuk melihat perbedaan karakteristik target/respon dari masing-masing prediktor. Prediktor yang sepertinya dapat memisahkan pelanggan yang merespon promo dan tidak merespon promo dengan baik antara lain: lama member, nilai footwear, total nilai tunai, dan usia.
+
+Sekilas terlihat bahwa:
+
+-   Pelanggan yang merespon promo (=1) cenderung memiliki tenure sekitar 21 bulan (median boxplot), sedangkan pelanggan yang tidak merespon promo tenure-nya sekitar 29 bulan. Artinya, pelanggan yang cenderung baru sepertinya lebih sering merespon promo yang ditawarkan. Dari informasi ini kita bisa menggali lebih lanjut sebenarnya berapa angka tenure yang optimal/ideal untuk menawarkan promo sehingga pelanggan merespon promo tersebut. Bisa saja kalau pelanggannya masih sangat baru (misal tenure 1 bulan) justru cenderung tidak merespon promo dan bisa juga kalau pelanggannya sudah sangat lama (misal tenure \>30) juga cenderung tidak merespon. Oleh karena itu, perlu dicari nilai minimum dan maksimum yg optimal utk menawarkan promo agar direspon oleh pelanggan.
+
+-   Selain itu, pelanggan yang merespon promo relatif lebih tua, dan variabel total nilai tunai dan nilai footwear-nya juga lebih tinggi pada yg merespon promo dibanding yang tidak merespon.
+
+-   Untuk prediktor lainnya tidak menunjukkan perbedaan yang signifikan bagi pelanggan yang merespon promo atau tidak.
+
+### b. KDE Prediktor Numerik vs Target
+
+Berikut adalah KDE Plot dari prediktor numerik yang teramati dari poin a) dapat memisahkan respon promo dengan baik.
+
+```{r}
+# Kde Plot lama member
+ggplot(df, aes(x = `lama member`, fill = promo, color = promo)) +
+  geom_density(alpha = 0.5) +
+  theme_classic()
+```
+
+```{r}
+# Kde Plot nilai footwear
+ggplot(df, aes(x = `nilai footwear`, fill = promo, color = promo)) +
+  geom_density(alpha = 0.5) +
+  theme_classic()
+```
+
+```{r}
+# Kde Plot usia
+ggplot(df, aes(x = `usia`, fill = promo, color = promo)) +
+  geom_density(alpha = 0.5) +
+  theme_classic()
+```
+
+```{r}
+# Kde Plot total nilai tunai
+ggplot(df, aes(x = `total nilai tunai`, fill = promo, color = promo)) +
+  geom_density(alpha = 0.5) +
+  theme_classic()
+```
+
+### c. Heatmap Correlation Pearson
+
+```{r}
+df_cor <- df %>% select(-cabang, -`jenis kelamin`, -pendidikan)
+
+# Heatmap Corrrelation Pearson
+plot_correlation(data = df_cor,
+                 type = "all",
+                 cor_args = list(method="pearson"),
+                 ggtheme = theme_classic(),
+                 theme_config = list(legend.position = "none",
+                                     axis.text.x=element_text(angle = 90)))
+```
+
+**Pengamatan:**
+
+-   Meskipun pearson correlation hanya menunjukkan hubungan linear dari pasangan antar dua variabel, tetapi kita bisa menggunakan nilai korelasi ini yang dikombinasikan dengan pengamatan pada poin a) dan b) sebagai langkah awal dalam pemilihan fitur saat pemodelan. Teramati beberapa prediktor yang memiliki nilai korelasi dengan respon \>10% adalah: usia, frekuensi footwear, nilai footwear, dan lama member.
+
+-   Terlihat bahwa nilai korelasi frekunesi fashion dan frekuensi lainnya sangat tinggi sebesar 0.94. Meskipun SVM tidak terlalu rentan dengan multicollinearity, tetapi menghapus salah satu fitur sebelum pemodelan dapat dipertimbangkan. Karena korelasi frekuensi lainnya lebih tinggi dengan respon promo yakni 0.06, sedangkan frekuensi fashion hanya 0.04 maka yang akan dihapus adalah frekuensi fashion.
+
+-   Lalu, untuk variabel nilai lainnya tampaknya tidak ada hubungan linear sama sekali dengan respon.
+
+### d. Heatmap Spearman Correlation
+
+```{r}
+# Heatmap Spearman Correlation
+plot_correlation(data = df_cor,
+                 type = "all",
+                 cor_args = list(method="spearman"),
+                 ggtheme = theme_classic(),
+                 theme_config = list(legend.position = "none",
+                                     axis.text.x=element_text(angle = 90)))
+```
+
+**Pengamatan:**
+
+-   Kita bisa memanfaatkan korelasi spearman yang tidak perlu memenuhi asumsi berdistribusi normal dan lebih tahan terhadap outlier. Spearman dapat menunjukkan hubungan monotik non-linear antar dua variabel. Berdasarkan korelasi spearman, terlihat prediktor yang nilai korelasinya \> 10% dengan target adalah: usia, frekuensi footwear, nilai footwear, lama member.
+-   Seperti pada korelasi pearson, terdapat korelasi yang tinggi antara frekunesi lainnya dan frekuensi fashion sehingga perlu dihapus salah satunya untuk menghindari multicollinearity. Fitur yang dihapus adalah frekuensi fashion.
+
+### e. Pairplot
+
+Kita ingin melihat: Apakah ada kombinasi pasangan antar prediktor yang dapat memisahkan respon promo 1 dan 0 dengan baik?
+
+```{r}
+# ggpairs(df, columns=colnames(nums), aes(color = promo,alpha = 0.5))
+```
+
+Berikut adalah scatter plot dari kombinasi tiap prediktor numerik yang dibagi berdasarkan respon promo.
+
+```{r, fig.width=10, fig.height=8}
+# Semua kombinasi pasangan prediktor numerik
+combs <- data.frame(t(combn(colnames(nums), 2, simplify = TRUE)))
+
+tmp <- par(mfrow=c(2,2))
+
+for(i in 1:dim(combs)[1]){
+  x <- combs$X1[i]
+  y <-  combs$X2[i]
+
+  title <- paste0(x, ' vs ',y)
+
+  plot(df[[x]], df[[y]],
+       col = ifelse(df$promo == "1", "red", "blue"),pch = 19,
+       xlab=x, ylab=y
+       )
+  legend("topright", title='promo',
+         legend = unique(df$promo), col = c("blue", "red"), pch = 19)
+}
+
+par(tmp)
+```
+
+**Pengamatan:** Berdasarkan pairplot dan scatterplot di atas sulit teramati kombinasi fitur yang dapat memisahkan respon dengan baik.
+
+### e) Barplot Prediktor Kategorik vs Target
+
+```{r, fig.width=10, fig.height=8}
+# Fungsi Untuk Membuat Barplot Prediktor Kategorik
+
+barplot_cats <- function(column_name, horizontal=T, x0=1, y0=0.4, size_font=3){
+  
+name <- column_name
+# Agregat total pelanggan berdasarkan NAME dan promo
+new <- data.frame(table(cats[[name]], cats$promo))
+colnames(new) <- c(name, 'promo', 'total')
+
+# Agregat total pelanggan hanya berdasarkan NAME
+total_per_name <- (aggregate(total ~ get(name), data = new, sum) %>%
+                      select(total))$total
+
+str_total_per_name <- paste0('total_per_',name)
+new[[str_total_per_name]] <- total_per_name
+
+# Persentase total pelanggan berdasarkan NAME dan promo
+new$persentase_total_pelanggan <- round(new$total/new[[str_total_per_name]]*100)
+#print(new %>% arrange(get(name)))
+
+
+# Plot hasil agregasi di atas
+p0 <- ggplot(new, aes(x = get(name), y=persentase_total_pelanggan,
+                      fill = promo, label=paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(position = "dodge", alpha = 1, color = "black") +
+  labs(title = paste0("Persentase jumlah pelanggan per ", name),
+       x = name,
+       y = 'total pelanggan (%)',
+       fill = "promo") +
+  geom_text(position = position_dodge(width = 1), #set posisi teks di atas bar
+            vjust = y0, hjust = x0, size = size_font) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 14),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 14)
+        ) +
+  theme(plot.background = element_rect(fill = "#F5F5F5")) +
+  theme(plot.title = element_text(size = 17)) +
+  scale_fill_manual(values = c("#20B2AA", "#FFA500"))
+
+if(horizontal){
+  p0 <- p0 + coord_flip()  # Memutar plot secara horizontal
+  } 
+print(p0)
+}
+```
+
+#### e.1 Jumlah Pelanggan per cabang
+
+```{r}
+barplot_cats('cabang')
+```
+
+**Pengamatan:**
+
+-   Berdasarkan plot **Persentase jumlah pelanggan per cabang**, teramati bahwa persentase pelanggan yang merespon promo dibanding pelanggan yang tidak merespon terbanyak berada pada cabang 7(proporsi 1:0 = 87:13), cabang 6 (proporsi 1:0 = 67:33), cabang 5 (proporsi 1:0 = 56:44), dan cabang 2 (proporsi 1:0 = 60:40)
+
+-   Sedangkan, cabang dengan proporsi pelanggan yang tidak merespon lebih besar dibandingkan pelanggan yang merespon berada pada cabang selain yang telah disebutkan di atas. Cabang yang persentase pelanggannya tidak merespon di atas 85% berada pada cabang 14, 12, 9, dan 1.
+
+-   Untuk cabang no 11 dan 13 proporsi yang merespon dan tidak merespon tidak begitu berbeda jauh.
+
+```{r}
+cabang_promo <- table(cats$`cabang`, cats$promo)
+
+# Independence Test (chi-square)
+cabang_promo_chisq <- chisq.test(cabang_promo)
+
+# Kesimpulan dari Pengujian Hipotesis (SK 95%) 
+ifelse(cabang_promo_chisq$p.value > 0.05,
+       'Terima H0: Tidak ada asosiasi antara kedua variabel',
+       'Tolak H0: Terdapat asosiasi antara kedua variabel'
+       )
+```
+
+Dari pengujian independensi menggunakan Uji Chi-square ditarik kesimpulan bahwa variabel cabang memiliki asosiasi dengan respon promo. Artinya, perbedaan lokasi cabang dapat mempengaruhi seorang pelanggan untuk merespon atau tidak merespon suatu promo. Pengujian ini hanya menunjukkan adanya asosisasi saja dan tidak berarti bahwa keduanya memiliki hubungan kausalitas / sebab-akibat. Selain itu, hal ini juga bukan berarti bahwa prediktor cabang akan sangat berpengaruh terhadap pemodelan nantinya.
+
+#### e.2 Persentase jumlah pelanggan per jenis kelamin
+
+```{r}
+barplot_cats('jenis kelamin', horizontal = F, x0=0.5, y0=1.2, size_font=4)
+```
+
+**Pengamatan:**
+
+-   Proporsi pelanggan yang merespon promo dibandingkan yang tidak merespon pada jenis kelamin laki-laki(=0) adalah 34:66, sedangkan pada perempuan(=1) proporsinya adalah 33:67. Artinya, baik di laki-laki maupun perempuan, pelanggan cenderung untuk tidak merespon promo.
+
+-   Dari proporsi ini dapat dikatakan tampaknya tidak ada pengaruh jenis kelamin terhadap respon promo yang diberikan, karena baik laki-laki dan perempuan sama-sama cenderung tidak merespon promo.
+
+```{r}
+jk_promo <- table(cats$`jenis kelamin`, cats$promo)
+
+# Independence Test (chi-square)
+jk_promo_chisq <- chisq.test(jk_promo)
+
+# Kesimpulan dari Pengujian Hipotesis (SK 95%) 
+ifelse(jk_promo_chisq$p.value > 0.05,
+       'Terima H0: Tidak ada asosiasi antara kedua variabel',
+       'Tolak H0: Terdapat asosiasi antara kedua variabel'
+       )
+```
+
+#### e.3 Persentase jumlah pelanggan per tingkat pendidikan
+
+```{r}
+barplot_cats('pendidikan', horizontal = F, x0=0.35, y0=1.2, size_font=4)
+```
+
+**Pengamatan:**
+
+-   Berdasarkan plot **Persentase Jumlah pelanggan per pendidikan**, teramati bahwa seluruh jenjang pendidikan pelanggan cenderung untuk tidak merespon promo yang ditawarkan. Proporsi yang tidak merespon paling besar ada pada pelanggan dengan pendidikan pascasarjana(=3) dan sarjana(=2).
+
+-   Sedangkan, untuk pelanggan dengan pendidikan SD hingga Menengah(SMP dan SMA) proporsi yang merespon promo dibandingkan tidak merespon relatif tidak berbeda jauh.
+
+-   **Semakin tinggi pendidikan pelanggan semakin cenderung untuk menolak promo yang ditawarkan.**
+
+**Kesimpulan Sementara Univariate dan Multivariate Analysis:**
+
+Berdasakan poin a hingga d diketahui prediktor yang cukup berpangaruh terhadap respon:
+
+-   Boxplot: lama member, nilai footwear, total nilai tunai, dan usia
+
+-   Pearson corr: usia, frekuensi footwear, nilai footwear, dan lama member (r \>10%)
+
+-   Spearman corr: usia, frekuensi footwear, nilai footwear, dan lama member (r \>10%).
+
+-   Berdasarkan korelasi pearson, terdapat korelasi yang tinggi antara frekunesi lainnya dan frekuensi fashion sehingga perlu dihapus salah satunya untuk menghindari multicollinearity. Fitur yang dihapus adalah frekuensi fashion.
+
+# Business Insight (Deep Dive into It)
+
+## Pendidikan dan Jumlah Pelanggan
+
+```{r}
+name <- 'pendidikan'
+
+# Agregat total pelanggan berdasarkan NAME dan promo
+new <- data.frame(table(cats[[name]], cats$promo))
+colnames(new) <- c(name, 'promo', 'total')
+
+# Agregat total pelanggan hanya berdasarkan NAME
+total_per_name <- (aggregate(total ~ get(name), data = new, sum) %>%
+                      select(total))$total
+
+str_total_per_name <- paste0('total_per_',name)
+new[[str_total_per_name]] <- total_per_name
+
+# Persentase total pelanggan berdasarkan NAME dan promo
+new$persentase_total_pelanggan <- round(new$total/new[[str_total_per_name]]*100)
+
+
+
+# Plot hasil agregasi di atas
+p0 <- ggplot(new, aes(x = get(name), y = persentase_total_pelanggan,
+                      fill = promo,
+                      label = paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(position = "dodge", alpha = 1, color = "black") +
+  
+  # Menambahkan Garis Tren
+  geom_smooth(aes(group = promo, color = factor(promo)),
+              method = "lm", se = T, linewidth = 1.3) +
+  
+  ggtitle("Hubungan Tingkat Pendidikan dan Persentase\nPelanggan yang Merespon Promo") +
+  
+  labs(x = 'Pendidikan',
+       y = 'Total Pelanggan (%)',
+       subtitle = "Semakin tinggi tingkat pendidikan cenderung semakin tidak merespon promo") +  # Subtitle for trend line
+  
+  geom_text(position = position_dodge(width = 1), #set posisi teks di atas bar
+            vjust = 1.2, hjust = 0.5, size = 3.3) +
+  
+  scale_x_discrete(labels = c("Sekolah Dasar", "Menengah",
+                                 "Sarjana", "Pascasarjana")
+                   ) +
+  
+  theme_minimal() +
+  
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 12),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 12)
+  ) +
+  
+  theme(plot.background = element_rect(fill = "#F5F5F5")) +
+  
+  theme(plot.title = element_text(size = 13, face = "bold",
+                                  hjust = 0.5, color='red')) + # Main title font size
+  theme(plot.subtitle = element_text(size = 11, hjust = 0.5,
+                                     face='plain'
+                                     )) +  # Subtitle font size
+  
+  scale_fill_manual(values = c("#20B2AA", "#FFA500"), name='Respon Promo',
+                    label = c('No', 'Yes')
+  ) +
+  
+  scale_color_manual(values = c("#20B2AA", "#FFA500"), name = "Tren Respon Promo",
+                     labels = c("No", "Yes")) +  # Ganti Warna Tren Promo
+  
+  theme(legend.box.background = element_rect(fill = "transparent"))
+
+print(p0)
+```
+
+-   Kenapa tingkat pendidikan yg tinggi justru cenderung tidak merespon? Apakah semakin tinggi tingkat pendidikan semakin tidak mudah tergiur promo?
+
+-   Akan tetapi, sebelumnya kita tahu bahwa yang cenderung merespon promo adalah pelanggan yang lebih tua. Bagaimana kaitan plot di atas dgn hal tersebut? Plot x= pendidikan, y=usia (boxplot)
+
+```{r}
+table(df$usia)
+```
+
+```{r}
+# Boxplot Usia Berdasarkan Pendidikan
+ggplot(df, aes(x = pendidikan, y = usia)) +
+  geom_boxplot(fill = 'green') +
+  labs(title = "Boxplot Usia Berdasarkan Tingkat Pendidikan",
+       x = "Tingkat Pendidikan", y = "Usia") +
+  theme_minimal()
+```
+
+**Hasil Pengamatan:**
+
+-   Sebelumnya kita tahu, pelanggan yg merespon didominasi oleh pendidikan SD dan Menengah dan secara umum usianya relatif tua.
+
+-   
+
+-   Kita tahu bahwa pelanggan yg merespon promo berusia relatif tua, sehingga dari plot di atas kemungkinan besar pelanggan-pelanggan tersebut memiliki tingkat pendidikan 1 dan 2.
+
+```{r}
+ggplot(df, aes(x = pendidikan, y = usia, fill = promo)) +
+  geom_boxplot() +
+  labs(title = "Boxplot Usia Pelanggan Berdasarkan Tingkat Pendidikan",
+       x = "Tingkat Pendidikan", y = "Usia", fill = "promo") +
+  scale_fill_manual(values = c("#20B2AA", "#FFA500"), name = "Respon Promo",
+                    labels = c("No", "Yes")) +
+  theme_minimal()
+```
+
+## Stacked Barplot Cabang
+
+Kita visualisasikan ulang cabang dengan stacked barplot agar tampilan lebih sederhana dibandingkan yang sebelumnya.
+
+```{r}
+# Membuat Stacked Barplot Kode Cabang
+
+stacked_barplot <- function(){
+name <- 'cabang'
+# Agregat total pelanggan berdasarkan NAME dan promo
+new <- data.frame(table(cats[[name]], cats$promo))
+colnames(new) <- c(name, 'promo', 'total')
+
+# Agregat total pelanggan hanya berdasarkan NAME
+total_per_name <- (aggregate(total ~ get(name), data = new, sum) %>%
+                      select(total))$total
+
+str_total_per_name <- paste0('total_per_', name)
+new[[str_total_per_name]] <- total_per_name
+
+# Persentase total pelanggan berdasarkan NAME dan promo
+new$persentase_total_pelanggan <- round(new$total/new[[str_total_per_name]]*100)
+# print(new %>% arrange(get(name)))
+
+
+
+# Plot hasil agregasi di atas
+p0 <- ggplot(new, aes(x = get(name), y = persentase_total_pelanggan,
+                      fill = promo,
+                      label = paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(alpha = 1, color = "black") +    # border line barplot
+  
+    ggtitle("Hubungan Lokasi Cabang dan Persentase Pelanggan\nyang Merespon Promo") +
+  
+  labs(subtitle = "Proporsi pelanggan yang lebih banyak dalam merespon promo\nberada pada cabang 2, 5, 6, dan 7.",
+       x = 'Kode Cabang',
+       y = 'Total Pelanggan (%)',
+       fill = "promo") +
+  geom_text(position = position_stack(vjust = 0.4),
+            hjust = 0.1, size = 3) +  # Adjusted position argument
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 11),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 11)
+  ) +
+  theme(plot.title = element_text(size = 12, face = "bold",
+                                  hjust = 0, color='red')) + #Main title font size
+    theme(plot.subtitle = element_text(size = 11, hjust = 0,
+                                     face='plain'
+                                     )) +
+  
+  theme(plot.background = element_rect(fill = "white")) +
+  scale_fill_manual(values = c("gray", "orange"), name='Respon Promo',
+                    label = c('No', 'Yes'))
+
+p0 <- p0 + coord_flip()  # Memutar plot secara horizontal
+print(p0)
+}
+
+stacked_barplot()
+```
+
+Kita tahu bahwa cabang yg didominasi pelanggan yg merespon promo adalah cabang 2,5,6,dan 7. **Kesimpulan sementara** dari plot di atas bahwa kemungkinan besar lokasi toko dapat mempengaruhi seorang pelanggan dalam merespon promo yang diberikan.
+
+Pertanyaannya ialah sebenarnya bagaimana perbedaan pelanggan (terutama demografinya) sehingga di cabang-cabang tersebut lebih banyak yang merespon promo? Coba kita kaitkan dengan usia, pendidikan, jenis kelamin, lama member, dan lainnya. Bisa saja ada demografi unik dari cabang 2,5,6, dan 7 yang membedakannya dengan cabang lainnya sehingga banyak pelanggan yg merespon promo.
+
+Misalkan plot x = cabang, y = variabel lain (usia, pendidikan, jenis kelamin, lama member).
+
+### Sebaran usia pelanggan di tiap cabang
+
+```{r}
+# Boxplot Usia Tiap Cabang
+ggplot(df, aes(x = cabang, y = usia)) +
+  geom_boxplot(fill = 'purple') +
+  labs(title = "Boxplot Usia per Cabang",
+       x = "Cabang", y = "Usia") +
+  theme_minimal()
+```
+
+**Pengamatan:** Dari plot di atas tampaknya tidak ada perbedaan usia pelanggan yang signifikan di tiap cabang. Artinya, yang membuat besarnya proporsi jumlah pelanggan yang merespon promo di cabang 2,5,6,dan 7 sepertinya bukan dipengaruhi oleh adanya pelanggan dengan dominasi usia tertentu. <br>
+
+Menariknya, jika plot di atas dipisahkan berdasarkan respon promo maka hampir secara keseluruhan cabang yang merespon promo adalah pelanggan yang relatif tua.
+
+```{r}
+ggplot(df, aes(x = cabang, y = usia, fill = promo)) +
+  geom_boxplot() +
+  labs(title = "Boxplot Usia Pelanggan di Tiap Cabang",
+       x = "Cabang", y = "Usia", fill = "promo") +
+  scale_fill_manual(values = c("#20B2AA", "#FFA500"), name = "Respon Promo",
+                    labels = c("No", "Yes")) +
+  theme_minimal()
+```
+
+### Jumlah pendidikan di tiap cabang (Stacked Barplot)
+
+```{r}
+stacked_barplot_pendidikan <-function(){
+  
+# Agregat total pelanggan berdasarkan cabang dan pendidikan
+cab_pend <- data.frame(table(cats$cabang, cats$pendidikan))
+colnames(cab_pend) <- c('cabang', 'pendidikan', 'total')
+
+# Agregat total pelanggan hanya berdasarkan cabang
+total_per_cabang <- (aggregate(total ~ cabang, data=cab_pend, sum) %>%
+                      select(total))$total
+cab_pend$total_per_cabang <- total_per_cabang
+
+# Persentase tingkat pendidikan pelanggan di tiap cabang
+cab_pend$persentase_total_pelanggan <- round(cab_pend$total/cab_pend$total_per_cabang *100)
+
+#cab_pend %>% arrange(cabang)
+
+
+# Plot hasil agregasi di atas
+p0 <- ggplot(cab_pend, aes(x = cabang, y = persentase_total_pelanggan,
+                      fill = pendidikan,
+                      label = paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(alpha = 1, color = "black") +  # border line barplot
+  
+  ggtitle("Lokasi Cabang dan Persentase Pendidikan Pelanggan") +
+  
+  labs(subtitle = "Proporsi tingkat pendidikan pelanggan di semua cabang mirip\nsatu sama lain yakni didominasi sarjana dan pascasarjana.",
+       x = 'Kode Cabang',
+       y = 'Total Pelanggan (%)',
+       fill = "pendidikan") +
+  geom_text(position = position_stack(vjust = 0.4),
+            hjust = 0.1, size = 3) +  # Adjusted position argument
+  theme_minimal() +
+  
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 11),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 11)) +
+  
+  theme(plot.title = element_text(size = 12, face = "bold",
+                                  hjust = 0, color='red')) + # Main title font size
+  theme(plot.subtitle = element_text(size = 11, hjust = 0,
+                                     face='plain')) +
+  
+  theme(plot.background = element_rect(fill = "white")) +
+  scale_fill_manual(values = c("gray", "#0080FF", "green", "orange"),
+                    name='Pendidikan',
+                    label = c('SD', 'Menengah', 'Sarjana', 'Pascasarjana'))
+
+p0 <- p0 + coord_flip()  # Memutar plot secara horizontal
+print(p0)
+}
+
+stacked_barplot_pendidikan()
+```
+
+**Pengamatan:** Berdasarkan plot di atas, secara umum tingkat pendidikan pelanggan di setiap cabang didominasi oleh sarjana dan pascasarjana. Sebelumnya kita tahu bahwa cabang 2,5,6,dan 7 memiliki proporsi pelanggan yang merespon promo lebih besar dibandingkan yang tidak merespon. Pada plot ini tidak terlihat adanya perbedaan proporsi tingkat pendidikan yang signifikan pada cabang 2,5,6, dan 7 yang membedakannya dengan cabang lainnya (semua cabang memiliki proporsi tingkat pendidikan yang cukup mirip satu sama lain). Artinya, yg membuat proporsi pelanggan yg merespon pada cabang 2,5,6,dan 7 tinggi tampaknya bukan dipengaruhi oleh proporsi pendidikan (SD, Menengah, S1, \>S1) yg berbeda dengan cabang lainnya, karena memang ya mirip-mirip saja proporsi pendidikan seleruh cabang.
+
+Selain itu, sebelumnya kita sudah punya informasi bahwa ketika pelanggan berpendidikan SD dan sekolah Menengah maka akan cenderung merespon promo, yg berarti dugaan awal kita kemungkinan besar cabang 2,5,6, dan 7 didominasi oleh SD dan Menengah. Nyatanya dugaan ini tidak sejalan dengan plot di atas. (Ini bisa disampaikan duluan saat presentasi).
+
+### Jenis Kelamin di tiap cabang (Stacked Barplot)
+
+```{r}
+stacked_barplot_jk <-function(){
+  
+# Agregat total pelanggan berdasarkan cabang dan jenis kelamin
+cab_jk <- data.frame(table(cats$cabang, cats$`jenis kelamin`))
+colnames(cab_jk) <- c('cabang', 'jenis_kelamin', 'total')
+
+# Agregat total pelanggan hanya berdasarkan cabang
+total_per_cabang <- (aggregate(total ~ cabang, data=cab_jk, sum) %>%
+                      select(total))$total
+cab_jk$total_per_cabang <- total_per_cabang
+
+# Persentase jenis kelamin pelanggan di tiap cabang
+cab_jk$persentase_total_pelanggan <- round(cab_jk$total/cab_jk$total_per_cabang *100)
+
+# Plot hasil agregasi di atas
+p0 <- ggplot(cab_jk, aes(x = cabang, y = persentase_total_pelanggan,
+                      fill = jenis_kelamin,
+                      label = paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(alpha = 1, color = "black") +  # border line barplot
+  
+  ggtitle("Lokasi Cabang dan Persentase Jenis Kelamin Pelanggan") +
+  
+  labs(subtitle = "Proporsi jenis kelamin pelanggan di semua cabang mirip satu sama\n lain yakni didominasi wanita, kecuali pada cabang 1,5, dan 14.",
+       x = 'Kode Cabang',
+       y = 'Total Pelanggan (%)',
+       fill = "jenis_kelamin") +
+  geom_text(position = position_stack(vjust = 0.4),
+            hjust = 0.1, size = 3) +  # Adjusted position argument
+  theme_minimal() +
+  
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 11),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 11)) +
+  
+  theme(plot.title = element_text(size = 12, face = "bold",
+                                  hjust = 0, color='red')) + # Main title font size
+  theme(plot.subtitle = element_text(size = 11, hjust = 0,
+                                     face='plain')) +
+  
+  theme(plot.background = element_rect(fill = "white")) +
+  scale_fill_manual(values = c("gray", "pink"),
+                    name='Jenis Kelamin',
+                    label = c('Pria', 'Wanita'))
+
+p0 <- p0 + coord_flip()  # Memutar plot secara horizontal
+print(p0)
+}
+
+stacked_barplot_jk()
+```
+
+**Hasil pengamatan:** Sama seperti sebelumnya tampaknya tidak ada perbedaan signifikan proporsi jenis kelamin di cabang 2,5,6, dan 7 yg membedakannya dengan cabang lain sehingga mereka punya proporsi pelanggan yang merespon promo yang besar.
+
+-   Sebelumnya kita tahu bahwa \>90% pelanggan tidak merespon promo pada cabang 1 dan 14 dan jika dikaitkan dengan plot di atas, cabang 1 dan 14 memiliki proporsi wanita yg lebih kecil pada cabang ini yakni secara berurutan sebesar 48% dan 39%. Bisa jadi hal yg menyebabkan hal trsbt.
+
+### Sebaran fitur lainnya di tiap cabang
+
+```{r}
+# names = c("frekuensi fashion", "nilai fashion", "frekuensi footwear",
+#           "nilai footwear", "frekuensi lainnya", "nilai lainnya",
+#           "total nilai tunai", "lama member")
+# 
+# for(i in names){
+#   # Boxplot names Tiap Cabang
+#   p1 <- ggplot(df, aes(x = cabang , y = get(i))) +
+#   geom_boxplot(fill = 'red') +
+#   labs(title = paste0('boxplot dari ', i, ' per cabang'),
+#        x = "Cabang", y = i) +
+#   theme_minimal()
+#   print(p1)
+# }
+```
+
+**Hasil pengamatan:** Berdasarkan boxplot dari fitur lainnya di tiap cabang tidak teramati adanya keunikan dari cabang 2,5,6,dan 7 dibanding cabang lainnya. Apakah artinya proporsi pelanggan yg merespon promo di keempat cabang yg besar hanya kebetulan saja? Sekalipun kebetulan, apa penyebab kebetulannya?
+
+## Total Belanja Semua produk (Fashion, Footwear, dan Lainnya)
+
+Membuat fitur nilai gabungan dari penjumlahan rata2 belanja seluruh produk.
+
+```{r}
+df$nilai_gabungan <- df$`nilai fashion` + df$`nilai footwear` + df$`nilai lainnya`
+
+ggplot(df, aes(x = nilai_gabungan, y = promo, fill = promo)) +
+  geom_boxplot(notch=T) +
+  theme_classic() +
+  labs(y = "", x = "Nominal (Juta IDR)",
+       subtitle = 'Pelanggan yang total nominal transaksinya besar cenderung merespon promo.') +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 12),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 0)) +
+  
+    scale_fill_manual(values = c("gray", "orange"),
+                    name='Respon Promo',
+                    label = c('No', 'Yes')) +
+  ggtitle("Total Pembelian Seluruh Produk\n(Fashion, Footwear, dan Lainnya)") +
+  theme(plot.title = element_text(size = 12, face = "bold",
+                                  hjust = 0, color='blue')) # Main title font size
+```
+
+## Metode Transaksi
+
+```{r}
+# memastikan tidak ada data pelanggan yg sama sekali tidak melakukan transaksi
+df[(df$`nilai fashion`==0) & (df$`nilai footwear`==0) & (df$`nilai lainnya`==0),]
+```
+
+Buat fitur baru metode transaksi dengan kriteria berikut:
+
+-   Jika total nilai tunai = 0 maka dikategorikan Full Non-Tunai, yg berarti selama 1 tahun terakhir semua transaksi yg dilakukan seorang pelanggan full non-tunai.
+
+-   Selainnya (total nilai tunai \> 0) dikategorikan Tunai/Mix, yg berarti kategori ini ada 2 kemungkinan yakni pelanggan hanya menggunakan tunai saja, atau pelanggan juga terkadang melakukan transaksi secara non-tunai (Mix). Di sini total nilai tunai \> 0 tidak bisa langsung dianggap hanya metode tunai.
+
+```{r}
+df$metode_transaksi <- ifelse(df$`total nilai tunai`==0, 'Full Non-Tunai',
+                              'Tunai/Mix')
+table(df$metode_transaksi)
+```
+
+```{r}
+# Nilai gabungan tidak selalu > total nilai tunai
+df[df$nilai_gabungan>=df$`total nilai tunai`,] %>%
+  select(nilai_gabungan, `total nilai tunai`)
+```
+
+Data di atas menunjukkan bahwa nilai gabungan tidak selalu lebih besar dari total nilai tunai sehingga itu tidak berarti bahwa nilai_gabungan - total nilai tunai menjadi total nilai non tunai (Tidak berlaku).
+
+```{r}
+# Rata2 total nominal pembelian seluruh produk berdasarkan metode transaksi dan promo 
+trx_per_metode <- aggregate(nilai_gabungan~metode_transaksi+promo, data=df, mean)
+trx_per_metode %>% arrange(metode_transaksi)
+
+# Ambil nilai gabungan utk diplot
+x1 <- round((trx_per_metode %>% filter(metode_transaksi=='Full Non-Tunai') %>%
+  select(nilai_gabungan))$nilai_gabungan,1)
+
+x2 <- round((trx_per_metode %>% filter(metode_transaksi=='Tunai/Mix') %>%
+  select(nilai_gabungan))$nilai_gabungan,1)
+```
+
+**Hasil pengamatan:** Pelanggan yg merespon promo dengan pembayaran selalu secara non tunai memiliki rata-rata nominal pembelian seluruh produk yg paling besar yaitu 2.8 juta rupiah. Artinya, kita bisa bisa fokus memberikan promo kepada pelanggan yang sering menggunakan metode transaksi Full Non-Tunai (atau hampir sangat sering menggunakan non tunai). Nilai-nilai ini di-plot di atas barplot sebelumnya.
+
+Mari kita buat barplotnya:
+
+Pelanggan yang merespon promo dengan kebiasaan transaksi selalu non-tunai\\n(1 tahun terakhir) memiliki rata-rata nominal transaksi terbesar.
+
+```{r}
+met_transact <- function(){
+name <- 'metode_transaksi'
+# Agregat total pelanggan berdasarkan NAME dan promo
+new <- data.frame(table(df[[name]], df$promo))
+colnames(new) <- c(name, 'promo', 'total')
+
+# Agregat total pelanggan hanya berdasarkan NAME
+total_per_name <- (aggregate(total ~ get(name), data = new, sum) %>%
+                      select(total))$total
+
+str_total_per_name <- paste0('total_per_',name)
+new[[str_total_per_name]] <- total_per_name
+
+# Persentase total pelanggan berdasarkan NAME dan promo
+new$persentase_total_pelanggan <- round(new$total/new[[str_total_per_name]]*100)
+#print(new %>% arrange(get(name)))
+
+
+# Plot hasil agregasi di atas
+p4 <- ggplot(new, aes(x = get(name), y=persentase_total_pelanggan,
+                      fill = promo, label=paste0(persentase_total_pelanggan, '%'))) +
+  geom_col(position = "dodge", alpha = 1, color = "black") +
+  labs(title='Jumlah Pelanggan Berdasarkan Metode Transaksi',
+       subtitle = 'Pelanggan yang merespon promo dengan kebiasaan transaksi selalu non-tunai\n(1 tahun terakhir) memiliki rata-rata nominal transaksi terbesar.',
+       x = 'Metode Transaksi',
+       y = 'Total Pelanggan (%)',
+       fill = "promo") +
+  geom_text(position = position_dodge(width = 1), #set posisi teks di atas bar
+            vjust = 1.2, hjust = 0.5, size = 4) + 
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 13),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 13)
+        ) +
+  theme(plot.background = element_rect(fill = "#F5F5F5")) +
+  theme(plot.title = element_text(size = 17)) +
+  scale_fill_manual(values = c("#20B2AA", "#FFA500"), name='Respon Promo',
+                    label=c('No', 'Yes')) +
+  ylim(0, 100)
+
+p4 + annotate('text', x=0.8, y=80, label=paste0(x1[1], ' Jt'), size=4) +
+  annotate('text', x=1.2, y=80, color='red', fontface='bold',
+           label=paste0(x1[2], ' Jt'), size=5) +
+  annotate('text', x=1.8, y=80, label=paste0(x2[1], ' Jt'), size=4) +
+  annotate('text', x=2.2, y=80, label=paste0(x2[2], ' Jt'), size=4)
+}
+
+met_transact()
+```
+
+## Tenure Pelanggan
+
+```{r}
+ggplot(df, aes(x = `lama member`, y = promo, fill = promo)) +
+  geom_boxplot(notch=T) +
+  theme_classic() +
+  labs(y = "", x = "Tenure (satuan bulan)",
+       subtitle = 'Pelanggan dengan tenure yang relatif rendah\n lebih cenderung merespon promo.') +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 12),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 0)) +
+  
+    scale_fill_manual(values = c("gray", "orange"),
+                    name='Respon Promo',
+                    label = c('No', 'Yes')) +
+  ggtitle("Masa Berlangganan Pelanggan (Tenure)") +
+  theme(plot.title = element_text(size = 12, face = "bold",
+                                  hjust = 0, color='blue')) # Main title font size
+```
+
+### Tenure vs Persentase Pelanggan yg merespon Promo
+
+```{r}
+# # Cek unique value tenure
+# sort(unique(df$`lama member`))
+# 
+# # histogram tenure
+# histogram(df$`lama member`,nint=51)
+```
+
+```{r}
+tenure_pct_promo <- function(){
+# Agregasi jumlah pelanggan berdasarkan tenure dan promo
+agg_tenure <- data.frame(table(df$`lama member`, df$promo))
+colnames(agg_tenure) <- c('tenure', 'promo', 'total')
+
+# Agregasi total pelanggan hanya berdasarkan tenure
+total_per_tenure <- (aggregate(total ~ tenure, data=agg_tenure, sum) %>%
+                      select(total))$total
+agg_tenure$total_per_tenure <- total_per_tenure
+
+# Persentase pelanggan yg merespon promo
+agg_tenure$pct_pelanggan <- round(agg_tenure$total/agg_tenure$total_per_tenure *100)
+
+# filter hanya yg merespon promo saja
+agg_tenure <-  agg_tenure %>% filter(promo==1)
+#agg_tenure %>%  arrange(tenure)
+
+# Membuat plot untuk diagram batang
+p2 <- ggplot(agg_tenure, aes(x = tenure, y = pct_pelanggan)) +
+  geom_col(position = "dodge", alpha = 1, fill = "#66c2a5", color='black') +
+  ggtitle("Tren Negatif Persentase Pelanggan yang Merespon\nPromo terhadap Masa Berlangganan (Tenure)") +
+  labs(x = 'Tenure (satuan bulan)',
+       y = 'Pelanggan yang Merespon Promo (%)',
+       subtitle = "Semakin lama masa berlangganan pelanggan\nsemakin cenderung tidak merespon promo.") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 12),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 12),
+        plot.background = element_rect(fill = "#F5F5F5"),
+        plot.title = element_text(size = 13, face = "bold",
+                                  hjust = 0.5, color='red'),
+        plot.subtitle = element_text(size = 11, hjust = 0, face='plain')) +
+  scale_x_discrete(breaks = unique(agg_tenure$tenure)[c(TRUE, rep(FALSE, 4))])  # Memilih setiap kelima batang untuk dilabelkan
+
+# Menambahkan garis regresi
+p2 + geom_smooth(aes(group = 1, color = "Poly Reg (Deg 2)"), method = "lm",
+                 formula = y ~ poly(x, degree = 2),
+                 se = TRUE, linewidth = 1.3) +
+  scale_color_manual(name = "Tren Respon Promo", values = c("orange")) +  # ganti warna
+  theme(legend.position = c(0.9, 1), # Menentukan posisi legenda
+        legend.text = element_text(size = 9))
+}
+tenure_pct_promo()
+```
+
+### Tenure vs avg nilai gabungan pembelian
+
+Selanjutnya kita bisa plot x=tenure, y=avg nilai gabungan dengan hue = promo
+
+```{r}
+# Agregasi avg nilai gabungan berdasarkan tenure dan promo
+agg_tenure2 <- (aggregate(nilai_gabungan ~ `lama member`+promo, data=df, mean))
+colnames(agg_tenure2) <- c('tenure', 'promo', 'nilai_gabungan')
+
+
+# Plot hasil agregasi di atas
+p3 <- ggplot(agg_tenure2, aes(x = tenure, y = nilai_gabungan,
+                      fill = promo)) +
+  geom_col(position = "dodge", alpha = 1, color = "black") +
+  
+  # Menambahkan Garis Tren
+  geom_smooth(aes(group = promo, color = factor(promo)),
+              method = "lm", se = T, linewidth = 1.3) +
+  
+  ggtitle("Hubungan Masa Berlangganan Pelanggan (Tenure) dan\nRata-Rata Nominal Pembelian Seluruh Produk\n(Fashion, Footwear, dan Lainnya)") +
+  
+  labs(x = 'Tenure (satuan bulan)',
+       y = 'Rata-Rata Nominal (Juta IDR)',
+       subtitle = "Pelanggan yang merespon promo (tenure rendah s.d tinggi) memiliki rata-rata\nnominal belanja yang lebih besar dari pelanggan yang tidak merespon.") +  # Subtitle for trend line
+  
+  theme_minimal() +
+  
+  theme(axis.text.x = element_text(angle = 0, hjust = 1, size = 12),
+        axis.text.y = element_text(angle = 0, hjust = 1, size = 12)
+  ) +
+  
+  theme(plot.background = element_rect(fill = "white")) +
+  
+  theme(plot.title = element_text(size = 13, face = "bold",
+                                  hjust = 0.5, color='red')) + # Main title font size
+  theme(plot.subtitle = element_text(size = 11, hjust = 0,
+                                     face='plain'
+                                     )) +  # Subtitle font size
+  
+  scale_fill_manual(values = c("grey", "#66c2a5"), name='Respon Promo',
+                    label = c('No', 'Yes')
+  ) +
+  
+  scale_color_manual(values = c("grey", "#66c2a5"), name = "Tren Respon Promo",
+                     labels = c("No", "Yes")) +  # Ganti Warna Tren Promo
+  
+  theme(legend.box.background = element_rect(fill = "transparent"))
+
+print(p3)
+```
+
+**Hasil pengamatan:**
+
+-   Untuk pelanggan yang merespon promo:
+
+    1.  Dari tenure rendah hingga tenure tinggi, rata2 nominal belanjanya lebih besar dibandingkan pelanggan yg tdk merespon promo.
+    2.  Terdapat tren positif, yakni semakin besar tenure cenderung rata-rata nominal belanjanya semakin besar.
+
+    Artinya, pelanggan yg merespon promo ini sangat potensial di kemudian hari, karena dari tren di atas mereka cenderung loyal seiring berjalannya waktu ditunjukkan dengan semakin besarnya rata-rata nominal belanja.
+
+-   Untuk pelanggan yg tdk merespon promo:
+
+    1.  rata-rata nominal belanjanya lebih rendah dibandingkan pelanggan yg merespon promo.
+    2.  Dari tenure rendah hingga tinggi cenderung stagnan rata-rata belanjanya, tidak ada peningkatan.
+
+# Data Pre-processing
+
+```{r}
+df$metode_transaksi <- as.factor(df$metode_transaksi)
+```
+
+```{r}
+# copy df utk pre-processing
+df_copy <- df
+```
+
+## Feature Engineering (Extraction)
+
+## Transformasi Log (Right-Skewed)
+
+**Catatan:**
+
+-   Transformasi dilakukan pada training data dan testing data sehingga menggunakan dataframe df_copy.
+
+-   Transformasi log dilakukan pada fitur dengan distribusi yang cenderung skew ke kanan.
+
+-   Transformasi di sini diharapkan dapat mengurangi jumlah data outlier sebelum dilakukan penghapusan outlier pada data training. Jika langsung menghapus outlier bisa jadi akan banyak data yang terbuang sehingga penting untuk melakukan transformasi terlebih dulu.
+
+```{r}
+##### Sebelum Transformasi Log ##########
+
+# Histogram Prediktor Numerik
+names <- colnames(nums)
+
+tmp <- par(mfrow=c(3,3))
+for(i in names){
+    hist(df_copy[[i]], main=paste('Histogram ', i), xlab=i, col='#2E8B57')
+}
+par(tmp)
+
+
+# Boxplot Prediktor Numerik
+tmp <- par(mfrow=c(3,3))
+for(i in names){
+    boxplot(df_copy[[i]], main=paste('Boxplot ', i), xlab=i,
+            horizontal=T, col='#2E8B57')
+}
+par(tmp)
+```
+
+Beberapa fitur yang perlu ditransformasi adalah nilai fashion, nilai footwear, nilai lainnya, dan total nilai tunai.
+
+```{r}
+# Transformasi Log menggunakan recipe()
+proc_transform <- recipe(promo ~ ., data = df_copy) %>%
+                  step_log(`nilai fashion`, `nilai footwear`,
+                           `nilai lainnya`, `total nilai tunai`, offset=1)
+
+df_copy <- proc_transform %>%
+  prep() %>% bake(new_data = NULL)
+
+head(df_copy)
+```
+
+```{r}
+##### Setelah Transformasi Log ##########
+
+# Histogram Prediktor Numerik
+names <- colnames(nums)
+
+tmp <- par(mfrow=c(3,3))
+for(i in names){
+    hist(df_copy[[i]], main=paste('Histogram ', i), xlab=i, col='#2E8B57')
+}
+par(tmp)
+
+
+# Boxplot Prediktor Numerik
+tmp <- par(mfrow=c(3,3))
+for(i in names){
+    boxplot(df_copy[[i]], main=paste('Boxplot ', i), xlab=i,
+            horizontal=T, col='#2E8B57')
+}
+par(tmp)
+```
+
+## Split Data
+
+Membagi df_copy menjadi 2 dataframe baru, yakni train dan test.
+
+```{r}
+# Konversi fitur pendidikan ke integer
+df_copy$pendidikan <- as.integer(df_copy$pendidikan)
+
+# Split Data
+set.seed(123)
+holdout_split <- initial_split(data = df_copy, prop = 0.8)
+
+df_copy_train <- training(holdout_split)
+df_copy_test <- testing(holdout_split)
+
+dim(df_copy_train)
+```
+
+## Penanganan Outlier
+
+-   Dalam Exploratory Data Analysis (EDA), terlihat bahwa masih terdapat beberapa fitur yg mengandung outlier berdasarkan visualisasi boxplot. Oleh karena itu, kami mempertimbangkan penanganan outlier menggunakan metode IQR.
+
+-   Penanganan outlier hanya pada df_copy_train (data training).
+
+Karena saat pemodelan akan dibandingkan juga skenario tanpa dan dengan penanganan outlier maka df_copy_train di-copy menjadi dataframe baru yaitu `df_copy_train_iqr` yang nantinya akan dilakukan penanganan outlier.
+
+```{r}
+# copy df_copy_train
+df_copy_train_iqr  <- df_copy_train
+```
+
+```{r}
+# Boxplot Prediktor Numerik Sebelum Penanganan Outlier
+tmp <- par(mfrow=c(3, 3))
+
+names <- colnames(nums)
+for(i in names){
+    boxplot(df_copy_train_iqr[[i]], horizontal=T, col='#2E8B57')
+    title(i)
+}
+
+par(tmp)
+```
+
+```{r}
+# Fungsi Handling Outlier dengan IQR
+iqr_method <- function(col_name, df){
+  quartiles <- quantile(df[[col_name]], probs=c(.25, .75), na.rm = TRUE)
+
+  IQR <- IQR(df[[col_name]], na.rm = TRUE)
+
+  Lower <- quartiles[1] - 1.5*IQR
+  Upper <- quartiles[2] + 1.5*IQR
+
+  data_no_outlier <- subset(df, df[[col_name]] > Lower & df[[col_name]] < Upper)
+  return(data_no_outlier)
+}
+```
+
+```{r}
+# Dimensi Data Sebelum Penanganan Outlier
+print(paste('Jumlah Data Sebelum Penanganan Outlier:', dim(df_copy_train_iqr)[1]))
+
+
+# Fitur yg akan dihapus outlier-nya
+kolom_outlier <- c('usia', 'frekuensi fashion', 'frekuensi footwear',
+                   'nilai footwear', 'nilai lainnya')
+
+for(col in kolom_outlier){
+  drop_outliers <- iqr_method(col, df=df_copy_train_iqr)
+  df_copy_train_iqr <- drop_outliers
+}
+
+
+# Dimensi Data Setelah Penanganan Outlier
+print(paste('Jumlah Data Setelah Penanganan Outlier:', dim(df_copy_train_iqr)[1]))
+cat('\n')
+
+# Cek Jumlah data respon promo stlh drop outlier
+cat('Jumlah Data Respon Setelah Penanganan Outlier:')
+print(table(df_copy_train_iqr$promo))
+```
+
+```{r}
+# Boxplot Prediktor Numerik Setelah Penanganan Outlier
+tmp <- par(mfrow=c(3, 3))
+
+names <- colnames(nums)
+for(i in names){
+    boxplot(df_copy_train_iqr[[i]], horizontal=T, col='#2E8B57')
+    title(i)
+}
+
+par(tmp)
+```
+
+Data yang teridentifikasi sebagai outlier melalui metode IQR dihapus dari dataset training. Data training berkurang sekitar 8.4% dari yang awalnyna 286 data menjadi 262.
+
+## Pemilihan Dataset Training dan Pemilihan Fitur
+
+Hingga tahap ini kita mempunyai 2 dataframe untuk pemodelan, yakni `df_copy_train` dan `df_copy_train_iqr`. Oleh karena itu, pada tahap ini, kita bisa definisikan terlebih dulu skenario yang ingin dipakai apakah menggunakan data training tanpa atau dengan penanganan outlier.
+
+```{r}
+# Data training yg digunakan utk pemodelan
+df_copy_train_final <- df_copy_train_iqr # ganti ini
+
+
+# Pemilihan Fitur
+df_copy_train_final <- df_copy_train_final %>%
+  select(-`frekuensi fashion`, -`nilai_gabungan`, -`metode_transaksi`
+         )
+
+colnames(df_copy_train_final)
+dim(df_copy_train_final)
+```
+
+```{r}
+# colSums(is.na(df_copy_train_final))
+```
+
+## Penanganan Class Imbalance, OHE, dan Normalisasi
+
+**Catatan:** Sama seperti penanganan outlier, dalam penanganan class imbalance juga hanya dilakukan pada data training.
+
+```{r}
+###### Penanganan Class Imbalance: ########
+# SMOTE rasio 1
+set.seed(123)
+basic_prep  <- recipe(promo ~ ., data=df_copy_train_final) %>%
+                 # SMOTE
+                 step_smotenc(promo, over_ratio=0.75, seed=123) %>%
+                  # One-hot Encoding
+                 step_dummy(cabang,`jenis kelamin`, one_hot = F)  %>%
+                 # Standardization
+                 step_normalize(all_numeric_predictors())
+
+# #Cek Hasil Praproses Data
+# basic_prep %>%
+#   prep() %>%
+#   bake(new_data = NULL) %>%
+#   glimpse()
+
+no_prep <- recipe(promo ~ ., data=df_copy_train_final)
+```
+
+# Machine Learning Modeling
+
+## Model Selection
+
+```{r}
+set.seed(2045)
+folds <- vfold_cv(data = df_copy_train_final,v = 7,strata = "promo")
+
+multi_metric <- metric_set(bal_accuracy)
+
+# Linear
+svc_linear <- svm_linear(cost = tune()) %>%
+          set_mode('classification') %>%
+          set_engine('LiblineaR',type=3)
+
+# Poly
+svc_poly <- svm_poly(cost = tune(),degree = tune()) %>%
+          set_mode('classification') %>%
+          set_engine('kernlab')
+
+# RBF
+svc_rbf <- svm_rbf(cost = tune(),rbf_sigma = 1) %>%
+          set_mode('classification') %>%
+          set_engine('kernlab')
+```
+
+## Mendefinisikan Nilai Hyperparameter
+
+```{r}
+svc_linear_rbf_grid <- grid_regular(cost(range = c(-10,7)),
+                        levels = 15)
+svc_linear_rbf_grid
+```
+
+```{r}
+svc_poly_grid <- grid_regular(cost(range = c(-10,5)),
+                        degree(range = c(2,3)),
+                        levels = 10)
+#svc_poly_grid
+```
+
+## Hyperparameter Tuning
+
+```{r}
+svc_preproc <- list("basic"=basic_prep)
+svc_models <- list("linear"=svc_linear,"poly"=svc_poly,"rbf"=svc_rbf)
+
+
+svc_tuned <- workflow_set(preproc = svc_preproc,
+                          models = svc_models)
+
+svc_tuned
+```
+
+```{r}
+tic()
+svc_tuned <- svc_tuned %>% 
+  option_add(id = svc_tuned$wflow_id[1],grid=svc_linear_rbf_grid) %>% 
+  option_add(id = svc_tuned$wflow_id[2],grid=svc_poly_grid) %>% 
+  option_add(id = svc_tuned$wflow_id[3],grid=svc_linear_rbf_grid) %>% 
+  workflow_map(fn = "tune_grid",
+               resamples= folds,
+               metrics = multi_metric,
+               control=control_grid(save_workflow = TRUE),
+               seed = 2045)
+toc()
+```
+
+```{r}
+autoplot(svc_tuned, metric = "bal_accuracy", id = "basic_linear")+
+  theme_bw()
+```
+
+```{r}
+autoplot(svc_tuned, metric = "bal_accuracy", id = "basic_poly")+
+  theme_bw()
+```
+
+```{r}
+autoplot(svc_tuned, metric = "bal_accuracy", id = "basic_rbf")+
+  theme_bw()
+```
+
+## Best Hyperparameter
+
+```{r}
+custom_output <- function(data){
+  data %>% 
+  mutate(method = map_chr(wflow_id, ~ str_split(.x, "_",simplify = TRUE)[1])) %>% 
+                        select(wflow_id,method,model,.metric,mean,std_err,rank)
+}
+
+svc_tuned_result <- rank_results(x = svc_tuned,rank_metric = "bal_accuracy",
+                                 select_best = TRUE)  %>% 
+                    custom_output()
+svc_tuned_result
+```
+
+```{r}
+extract_workflow_set_result(x = svc_tuned,id= "basic_rbf") %>% 
+  select_best()
+```
+
+## Fit Best Model
+
+```{r}
+set.seed(2045)
+best_mod <- fit_best(x = svc_tuned,metric = "bal_accuracy")
+best_mod %>% extract_spec_parsnip()
+```
+
+```{r}
+coef_svm_linear <- function(model){
+  model$W[1,] %>%
+                  as.data.frame() %>%
+                  rownames_to_column() %>%
+                  set_names(nm = c("variable","weight"))
+}
+
+best_mod_explainer <- extract_fit_engine(best_mod) %>%
+                  coef_svm_linear()
+
+fitur <- best_mod_explainer %>%
+  mutate(weight=round(weight,2)) %>%
+  arrange(desc(abs(weight)))
+fitur
+```
+
+```{r}
+aw <- ggplot(fitur %>% arrange(desc(abs(weight))),
+             aes(x = reorder(variable, -weight), y = weight, label = weight)) +
+  geom_col(alpha = 1, color = "black") +
+  labs(title = 'Bobot Fitur Model Linear SVM',
+       x = 'variable',
+       y = 'weight') +
+  theme_minimal() +
+  theme(plot.background = element_rect(fill = "#F5F5F5")) +
+  theme(plot.title = element_text(size = 17)) +
+  scale_fill_manual(values = c("#20B2AA"))
+
+aw <- aw + coord_flip()  # Memutar plot secara horizontal
+print(aw)
+```
+
+## Prediksi dengan Model SVM
+
+```{r}
+# # Prediksi Data Training
+# y_pred_train <- predict(best_mod, df_copy_train_final %>% select(-promo))
+# 
+# # Simpan hasil prediksi promo dan aktual promo ke dalam satu dataframe
+# calc <- data.frame(truth=df_copy_train_final$promo, y_pred_train)
+# 
+# # Confusion Matrix
+# confusionMatrix(calc$truth, calc$.pred_class, positive = '1')
+```
+
+```{r}
+# Prediksi Data Testing
+y_pred_test <- predict(best_mod, df_copy_test %>%
+                         select(colnames(df_copy_train_final), -promo))
+
+# Simpan hasil prediksi promo dan aktual promo ke dalam satu dataframe
+calc2 <- data.frame(truth=df_copy_test$promo, y_pred_test)
+
+# Confusion Matrix
+confusionMatrix(calc2$truth, calc2$.pred_class, positive = '1')
+```
+
+## Remodeling
